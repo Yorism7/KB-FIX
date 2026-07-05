@@ -1,0 +1,33 @@
+﻿# สำรอง registry / state ก่อนแก้ (เฉพาะเครื่อง)
+backups/
+
+# สร้างอัตโนมัติตอนรัน (KLID ตามเครื่อง)
+fix_default.reg
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+.Python
+.venv/
+venv/
+env/
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Windows
+Thumbs.db
+Desktop.ini
+ehthumbs.db
+
+# สคริปต์ชั่วคราว
+_write_readme.py
+gen_readme.py
+diag.py
+deep_scan.py
