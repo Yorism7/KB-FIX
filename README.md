@@ -75,6 +75,7 @@ python fix_keyboard.py --write-reg-only
 | อาการ | วิธีแก้ |
 |-------|--------|
 | not a registry file | รัน bat ใหม่ |
+| UK กลับมาหลัง reboot | รัน fix_default_admin.bat + ติดตั้ง guard (install_guard.bat) |
 | UK ยังอยู่ | Sign out/in |
 | UAC ไม่ขึ้น | Run as administrator |
 | คืนค่าเดิม | Merge .reg จาก backups/ |

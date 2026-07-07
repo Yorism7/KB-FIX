@@ -20,6 +20,9 @@ from pathlib import Path
 
 BACKUP_DIR = Path(__file__).resolve().parent / "backups"
 DEFAULT_USER_PROFILE = r".DEFAULT\Control Panel\International\User Profile"
+DEFAULT_USER_PROFILE_BACKUP = r".DEFAULT\Control Panel\International\User Profile System Backup"
+HKCU_USER_PROFILE_BACKUP = r"Control Panel\International\User Profile System Backup"
+LANGUAGE_SYNC_PATH = r"Software\Microsoft\Windows\CurrentVersion\SettingSync\Groups\Language"
 KL_ROOT = r"SYSTEM\CurrentControlSet\Control\Keyboard Layouts"
 TOGGLE_PATH = r"Keyboard Layout\Toggle"
 # 4 = ปุ่ม ` (~) ใต้ Esc สลับภาษา (ตัวหนอน), 3 = ปิด hotkey layout แยก
@@ -166,9 +169,34 @@ def get_state(ids: LayoutIds) -> dict:
         "default_substitutes": read_reg(winreg.HKEY_USERS, r".DEFAULT\Keyboard Layout\Substitutes"),
         "default_profile_langs": prof.get("Languages", ""),
         "default_profile_subkeys": list_subkeys(winreg.HKEY_USERS, DEFAULT_USER_PROFILE),
+        "default_backup_langs": read_reg(winreg.HKEY_USERS, DEFAULT_USER_PROFILE_BACKUP).get("Languages", ""),
+        "default_backup_subkeys": list_subkeys(winreg.HKEY_USERS, DEFAULT_USER_PROFILE_BACKUP),
+        "hkcu_backup_langs": read_reg(winreg.HKEY_CURRENT_USER, HKCU_USER_PROFILE_BACKUP).get("Languages", ""),
+        "hkcu_ctf_assembly": list_subkeys(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\CTF\SortOrder\AssemblyItem"),
+        "default_ctf_assembly": list_subkeys(winreg.HKEY_USERS, r".DEFAULT\Software\Microsoft\CTF\SortOrder\AssemblyItem"),
         "hkcu_toggle": read_reg(winreg.HKEY_CURRENT_USER, TOGGLE_PATH),
         "default_toggle": read_reg(winreg.HKEY_USERS, rf".DEFAULT\{TOGGLE_PATH}"),
     }
+
+
+def _has_uk_profile(subkeys: list[str], langs: str) -> bool:
+    return "en-GB" in subkeys or "en-GB" in str(langs)
+
+
+def needs_hkcu_fix(state: dict, ids: LayoutIds) -> bool:
+    keep = ids.keep_klids
+    for klid in state.get("hkcu_preload", {}).values():
+        if klid.lower() not in keep:
+            return True
+    for item in state.get("hkcu_ctf_assembly", []):
+        if item.replace("0x", "").lower() not in {ids.th_asm.lower(), ids.us_asm.lower()}:
+            return True
+    if _has_uk_profile([], state.get("hkcu_backup_langs", "")):
+        return True
+    for line in state.get("loaded_layouts", []):
+        if "[ลบ]" in line:
+            return True
+    return False
 
 
 def needs_toggle_fix(state: dict) -> bool:
@@ -195,11 +223,19 @@ def needs_default_fix(state: dict, ids: LayoutIds) -> bool:
         return True
     if "en-GB" in str(state.get("default_profile_langs", "")):
         return True
+    if _has_uk_profile(
+        state.get("default_backup_subkeys", []),
+        state.get("default_backup_langs", ""),
+    ):
+        return True
+    for item in state.get("default_ctf_assembly", []):
+        if item.replace("0x", "").lower() not in {ids.th_asm.lower(), ids.us_asm.lower()}:
+            return True
     return False
 
 
 def needs_any_fix(state: dict, ids: LayoutIds) -> bool:
-    return needs_default_fix(state, ids) or needs_toggle_fix(state)
+    return needs_default_fix(state, ids) or needs_toggle_fix(state) or needs_hkcu_fix(state, ids)
 
 
 def backup(state: dict) -> None:
@@ -277,6 +313,19 @@ def write_default_reg(path: Path, ids: LayoutIds) -> None:
         "",
         r"[-HKEY_USERS\.DEFAULT\Control Panel\International\User Profile\en-GB]",
         "",
+        r"[HKEY_USERS\.DEFAULT\Control Panel\International\User Profile System Backup]",
+        f'"Languages"={langs_hex}',
+        "",
+        r"[-HKEY_USERS\.DEFAULT\Control Panel\International\User Profile System Backup\en-GB]",
+        "",
+        r"[HKEY_USERS\.DEFAULT\Control Panel\International\User Profile System Backup\th]",
+        *th_clears.splitlines(),
+        f'"{ids.th_tip.upper()}"=dword:00000001',
+        "",
+        r"[HKEY_USERS\.DEFAULT\Control Panel\International\User Profile System Backup\en-US]",
+        '"0409:00020409"=-',
+        f'"{ids.us_tip.upper()}"=dword:00000001',
+        "",
         r"[HKEY_USERS\.DEFAULT\Control Panel\International\User Profile\th]",
         *th_clears.splitlines(),
         f'"{ids.th_tip.upper()}"=dword:00000001',
@@ -347,6 +396,20 @@ if (Test-Path $th) {{
     Set-ItemProperty $th -Name '{ids.th_tip.upper()}' -Value 1 -Type DWord -Force
 }}
 
+# ลบ en-GB จาก System Backup (Windows ใช้คืนค่า UK หลัง reboot)
+$profBackup = 'HKCU:\Control Panel\International\User Profile System Backup'
+if (-not (Test-Path $profBackup)) {{ New-Item -Path $profBackup -Force | Out-Null }}
+if (Test-Path (Join-Path $profBackup 'en-GB')) {{ Remove-Item (Join-Path $profBackup 'en-GB') -Recurse -Force -EA 0 }}
+Set-ItemProperty $profBackup -Name 'Languages' -Value @('th','en-US') -Type MultiString -Force
+$bkEn = Join-Path $profBackup 'en-US'
+if (-not (Test-Path $bkEn)) {{ New-Item -Path $bkEn -Force | Out-Null }}
+Set-ItemProperty $bkEn -Name '{ids.us_tip.upper()}' -Value 1 -Type DWord -Force
+
+# ปิด cloud sync ภาษา (ป้องกัน en-GB กลับจาก Microsoft account)
+$sync = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\SettingSync\Groups\Language'
+if (-not (Test-Path $sync)) {{ New-Item -Path $sync -Force | Out-Null }}
+Set-ItemProperty $sync -Name 'Enabled' -Value 0 -Type DWord -Force
+
 $toggle = 'HKCU:\Keyboard Layout\Toggle'
 if (-not (Test-Path $toggle)) {{ New-Item -Path $toggle -Force | Out-Null }}
 Set-ItemProperty $toggle -Name 'Language Hotkey' -Value '{HOTKEY_GRAVE}' -Type String -Force
@@ -361,6 +424,32 @@ Write-Output OK
     if r.returncode != 0 or "OK" not in r.stdout:
         print("HKCU error:", r.stderr or r.stdout, file=sys.stderr)
         sys.exit(1)
+
+
+def copy_settings_to_system() -> None:
+    """คัดลอกการตั้งค่าจาก HKCU ไป Welcome screen / .DEFAULT"""
+    ps = """
+$ErrorActionPreference = 'Stop'
+Copy-UserInternationalSettingsToSystem -WelcomeScreen $true -NewUser $true
+Write-Output OK
+"""
+    r = run_ps(ps)
+    if r.returncode != 0 or "OK" not in r.stdout:
+        print("Copy-UserInternationalSettingsToSystem error:", r.stderr or r.stdout, file=sys.stderr)
+
+
+def set_ignore_remote_layout() -> None:
+    """ป้องกัน Windows เพิ่ม layout จาก remote/session อื่น (ต้อง Admin)"""
+    if not is_admin():
+        return
+    ps = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+$p = 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layout'
+if (-not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }
+Set-ItemProperty -Path $p -Name 'IgnoreRemoteKeyboardLayout' -Value 1 -Type DWord -Force
+Write-Output OK
+"""
+    run_ps(ps)
 
 
 def import_default_reg(reg_path: Path) -> bool:
@@ -380,6 +469,13 @@ def print_state(state: dict, title: str, ids: LayoutIds) -> None:
         mark = "OK" if v.lower() in ids.keep_klids else "ลบ"
         print(f"  [{k}] = {v}  [{mark}]")
     print(f"--- .DEFAULT Profile: langs={state.get('default_profile_langs')} subs={state.get('default_profile_subkeys')}")
+    if state.get("default_backup_subkeys") or state.get("default_backup_langs"):
+        print(f"--- .DEFAULT System Backup: langs={state.get('default_backup_langs')} subs={state.get('default_backup_subkeys')}")
+        if _has_uk_profile(state.get("default_backup_subkeys", []), state.get("default_backup_langs", "")):
+            print("    [!] en-GB ใน System Backup — สาเหตุ UK กลับหลัง reboot")
+    bad_ctf = [x for x in state.get("default_ctf_assembly", []) if x.replace("0x", "").lower() not in ids.keep_klids]
+    if bad_ctf:
+        print(f"--- .DEFAULT CTF ต้องลบ: {bad_ctf}")
     ht = state.get("hkcu_toggle", {})
     if ht:
         print(f"--- Hotkey สลับภาษา (HKCU): Language={ht.get('Language Hotkey')} Hotkey={ht.get('Hotkey')} Layout={ht.get('Layout Hotkey')}")
@@ -467,6 +563,7 @@ python fix_keyboard.py --write-reg-only
 | อาการ | วิธีแก้ |
 |-------|--------|
 | not a registry file | รัน bat ใหม่ |
+| UK กลับมาหลัง reboot | รัน fix_default_admin.bat + ติดตั้ง guard (install_guard.bat) |
 | UK ยังอยู่ | Sign out/in |
 | UAC ไม่ขึ้น | Run as administrator |
 | คืนค่าเดิม | Merge .reg จาก backups/ |
@@ -481,6 +578,26 @@ python fix_keyboard.py --write-reg-only
     return out
 
 
+def install_guard_task() -> None:
+    """ติดตั้ง Scheduled Task ตรวจและแก้ UK ทุกครั้งที่ login"""
+    script = Path(__file__).resolve()
+    python = sys.executable
+    tr = f'"{python}" "{script}" --guard --elevated --no-backup'
+    r = subprocess.run(
+        [
+            "schtasks", "/Create", "/TN", "KB-FIX-Guard", "/TR", tr,
+            "/SC", "ONLOGON", "/RL", "HIGHEST", "/F",
+        ],
+        capture_output=True, text=True,
+    )
+    if r.returncode == 0:
+        print("ติดตั้ง KB-FIX-Guard สำเร็จ (รันทุกครั้งที่ login)")
+        print("ลบ task: schtasks /Delete /TN KB-FIX-Guard /F")
+    else:
+        print("ติดตั้งล้มเหลว:", r.stderr or r.stdout, file=sys.stderr)
+        print("ลอง: คลิกขวา install_guard.bat → Run as administrator")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="แก้ keyboard layout เหลือ th + US")
     parser.add_argument("--dry-run", action="store_true")
@@ -488,15 +605,21 @@ def main() -> None:
     parser.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--write-reg-only", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--write-readme", action="store_true", help="สร้าง README.md")
+    parser.add_argument("--guard", action="store_true", help="แก้เร็วถ้าพบ UK (สำหรับ logon task)")
+    parser.add_argument("--install-guard", action="store_true", help="ติดตั้ง Scheduled Task ตรวจ UK ตอน login")
     args = parser.parse_args()
+
+    if args.install_guard:
+        install_guard_task()
+        return
+
+    ids = detect_layout_ids()
+    reg_path = Path(__file__).resolve().parent / "fix_default.reg"
 
     if args.write_readme:
         p = write_readme()
         print(f"Wrote {p}")
         return
-
-    ids = detect_layout_ids()
-    reg_path = Path(__file__).resolve().parent / "fix_default.reg"
 
     if args.write_reg_only:
         write_default_reg(reg_path, ids)
@@ -511,41 +634,62 @@ def main() -> None:
             print("\n[!] ต้องแก้ .DEFAULT (Admin) — รัน fix_default_admin.bat")
         if needs_toggle_fix(state):
             print("[!] ตั้ง hotkey สลับภาษาเป็นปุ่ม ` (ตัวหนอน)")
-        if not needs_default_fix(state, ids) and not needs_toggle_fix(state):
+        if needs_hkcu_fix(state, ids):
+            print("[!] HKCU / CTF / System Backup ยังมี UK")
+        if not needs_any_fix(state, ids):
             print("\n[OK] ตั้งค่าถูกต้องแล้ว")
         return
 
     default_bad = needs_default_fix(state, ids)
+    hkcu_bad = needs_hkcu_fix(state, ids)
+
+    if args.guard and not needs_any_fix(state, ids):
+        return
 
     # ขอ Admin อัตโนมัติถ้า .DEFAULT ยังผิด
     if default_bad and not is_admin() and not args.elevated:
+        if args.guard:
+            print("[guard] .DEFAULT มี UK — ต้องรัน fix_default_admin.bat แบบ Admin")
+            apply_hkcu_fix(ids)
+            return
         print("\nกำลังขอสิทธิ์ Administrator เพื่อลบ UK จาก .DEFAULT...")
         print("(กด Yes ใน UAC popup)")
         relaunch_as_admin(["--elevated"])
         return
 
-    if not args.no_backup:
+    if not args.no_backup and not args.guard:
         backup(state)
         print("\nสำรองค่าไว้ใน backups\\")
 
-    print("\n[1/2] แก้ HKCU...")
-    apply_hkcu_fix(ids)
+    if hkcu_bad or not args.guard:
+        print("\n[1/3] แก้ HKCU...")
+        apply_hkcu_fix(ids)
 
     reg_path = Path(__file__).resolve().parent / "fix_default.reg"
     write_default_reg(reg_path, ids)
 
     if default_bad or args.elevated:
-        print("\n[2/2] แก้ .DEFAULT (Admin)...")
+        print("\n[2/3] แก้ .DEFAULT (Admin)...")
         if import_default_reg(reg_path):
-            print("สำเร็จ!")
+            print("import .DEFAULT สำเร็จ")
         else:
-            print("import ล้มเหลว", file=sys.stderr)
-            sys.exit(1)
+            print("import .DEFAULT ล้มเหลว", file=sys.stderr)
+            if not args.guard:
+                sys.exit(1)
+        set_ignore_remote_layout()
     else:
-        print("\n[2/2] .DEFAULT OK")
+        print("\n[2/3] .DEFAULT OK")
 
-    print_state(get_state(ids), "หลังแก้ไข", ids)
-    print("\n>>> Sign out แล้ว Sign in ใหม่ แล้วกด Win+Space <<<")
+    if is_admin() or args.elevated:
+        print("\n[3/3] Copy settings → Welcome screen / system...")
+        copy_settings_to_system()
+    else:
+        print("\n[3/3] ข้าม copy settings (ต้อง Admin)")
+
+    if not args.guard:
+        print_state(get_state(ids), "หลังแก้ไข", ids)
+        print("\n>>> Sign out แล้ว Sign in ใหม่ แล้วกด Win+Space <<<")
+        print(">>> ป้องกัน UK กลับ: รัน install_guard.bat (ครั้งเดียว) <<<")
 
 
 if __name__ == "__main__":

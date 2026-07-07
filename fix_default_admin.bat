@@ -26,8 +26,11 @@ if %errorlevel% neq 0 (
     pause
     exit /b 1
 )
-echo [2] แก้ HKCU...
+echo [2] แก้ HKCU + .DEFAULT...
 python "%~dp0fix_keyboard.py" --elevated --no-backup
+echo.
+echo [3] ติดตั้ง Guard ป้องกัน UK กลับ (ถ้ายังไม่มี)...
+python "%~dp0fix_keyboard.py" --install-guard 2>nul
 echo.
 echo ================================================
 echo  สำเร็จ!  Sign out แล้ว Sign in ใหม่
